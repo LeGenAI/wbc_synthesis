@@ -1,0 +1,30 @@
+policy_id: policy_ab_basophil_roi
+inventory_manifest: results/mainline/data/inventory_manifest.json
+class_name: basophil
+base_model: stabilityai/stable-diffusion-xl-base-1.0
+lora_dir: lora/weights/multidomain_basophil
+source_domains:
+  - domain_a_pbc
+  - domain_c_mll23
+  - domain_e_amc
+target_domains:
+  - domain_a_pbc
+  - domain_c_mll23
+  - domain_e_amc
+prompt_style: target_domain
+conditioning_mode: roi_composite
+# One background image per target domain, sampled from the target domain's real pool.
+# No IP-adapter: the composite itself provides the domain style shift.
+support_images_per_target: 1
+support_backend: none
+roi_mask_blur_radius: 10
+negative_prompt: null
+strengths:
+  - 0.4
+  - 0.5
+guidance_scale: 6.0
+num_inference_steps: 40
+image_size: 768
+reference_images_per_domain: 8
+seed: 42
+output_root: results/mainline/generation/policies

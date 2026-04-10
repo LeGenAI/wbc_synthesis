@@ -74,6 +74,47 @@ def masked_similarity(img_a: Image.Image, img_b: Image.Image, mask: np.ndarray, 
     return float(max(0.0, 1.0 - mse * 3.0))
 
 
+def build_roi_composite(
+    ref_image: Image.Image,
+    background_image: Image.Image,
+    mask_blur_radius: int = 10,
+) -> Image.Image:
+    """Composite the cell ROI from ref_image onto background_image.
+
+    The cell region is identified with extract_cell_mask(), then alpha-blended
+    with a Gaussian-blurred edge to avoid hard seams.  The resulting composite
+    is passed into the img2img pipeline instead of the raw reference, so the
+    denoiser harmonises cell morphology (from ref) against target-domain
+    background (from support).
+
+    Args:
+        ref_image: Source image containing the cell of interest.
+        background_image: Target-domain image used as the new background.
+        mask_blur_radius: Gaussian blur radius for soft mask edges (pixels).
+            Default 10 gives a ~10-pixel feathered transition.
+
+    Returns:
+        RGB PIL Image of the composited result, same size as ref_image.
+    """
+    size = ref_image.size  # (W, H)
+    bg = background_image.convert("RGB").resize(size, Image.LANCZOS)
+
+    cell_mask = extract_cell_mask(ref_image)  # uint8 [0,255]
+
+    # Soft-blend: Gaussian blur the mask to feather the cell edge.
+    if mask_blur_radius > 0:
+        ksize = mask_blur_radius * 2 + 1
+        alpha = cv2.GaussianBlur(cell_mask.astype(np.float32), (ksize, ksize), 0)
+    else:
+        alpha = cell_mask.astype(np.float32)
+    alpha = (alpha / 255.0).clip(0.0, 1.0)[:, :, np.newaxis]  # (H, W, 1)
+
+    ref_arr = np.array(ref_image.convert("RGB")).astype(np.float32)
+    bg_arr = np.array(bg).astype(np.float32)
+    composite_arr = (ref_arr * alpha + bg_arr * (1.0 - alpha)).clip(0, 255).astype(np.uint8)
+    return Image.fromarray(composite_arr)
+
+
 def compute_reference_diagnostics(
     ref_img: Image.Image,
     synth_img: Image.Image,

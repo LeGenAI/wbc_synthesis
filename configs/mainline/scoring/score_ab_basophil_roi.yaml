@@ -1,0 +1,10 @@
+synthetic_manifest: results/mainline/generation/ab_runs/policy_ab_basophil_roi__heldout_raabin__n1__seeds1__seed42__cond_roi__bg1/synthetic_manifest.json
+classifier_ckpt: results/mainline/benchmark/efficientnet_b0/heldout_domain_b_raabin/real_only__efficientnet_b0__heldout_raabin__tf0p01__seed777/best_model.pt
+real_manifest: results/mainline/data/heldout_domain_b_raabin/train_manifest.json
+output_root: results/mainline/scoring/ab_basophil_roi
+backbone: efficientnet_b0
+image_size: 224
+conf_threshold: 0.7
+sharp_floor_pctile: 20
+ssim_ceiling: 0.95
+enable_reference_diagnostics: true

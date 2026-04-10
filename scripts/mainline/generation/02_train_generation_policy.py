@@ -42,6 +42,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--lora-dir", type=str, default=None)
     parser.add_argument("--reference-images-per-domain", type=int, default=None)
     parser.add_argument("--prompt-style", type=str, default=None)
+    parser.add_argument("--conditioning-mode", type=str, default=None)
+    parser.add_argument("--support-backend", type=str, default=None)
+    parser.add_argument("--support-images-per-target", type=int, default=None)
+    parser.add_argument("--ip-adapter-scale", type=float, default=None)
     return parser.parse_args()
 
 
@@ -58,6 +62,15 @@ def validate_config(config: dict) -> dict:
         raise ValueError(f"Unknown target_domains: {invalid_target}")
     if config["prompt_style"] not in PROMPT_STYLES:
         raise ValueError(f"Unsupported prompt_style: {config['prompt_style']}")
+    conditioning_mode = config.get("conditioning_mode", "single_reference")
+    if conditioning_mode not in {"single_reference", "content_style_support", "roi_composite"}:
+        raise ValueError(f"Unsupported conditioning_mode: {conditioning_mode}")
+    support_backend = config.get("support_backend", "none")
+    if support_backend not in {"none", "ip_adapter"}:
+        raise ValueError(f"Unsupported support_backend: {support_backend}")
+    support_images_per_target = int(config.get("support_images_per_target", 0) or 0)
+    if support_images_per_target < 0:
+        raise ValueError("support_images_per_target must be >= 0")
     strengths = [round(float(value), 2) for value in config["strengths"]]
     if not strengths:
         raise ValueError("strengths must contain at least one value")
@@ -78,17 +91,49 @@ def validate_config(config: dict) -> dict:
             stacklevel=2,
         )
 
+    if conditioning_mode == "single_reference":
+        support_images_per_target = 0
+        support_backend = "none"
+    elif conditioning_mode == "roi_composite":
+        # ROI composite: cell from source domain, background from target domain.
+        # Support images serve as background pool; no IP-adapter required.
+        if support_images_per_target <= 0:
+            raise ValueError(
+                "conditioning_mode=roi_composite requires support_images_per_target > 0"
+            )
+        support_backend = "none"
+    elif support_images_per_target <= 0:
+        raise ValueError(
+            "conditioning_mode=content_style_support requires support_images_per_target > 0"
+        )
+
+    if conditioning_mode == "content_style_support" and support_backend == "none":
+        raise ValueError(
+            "conditioning_mode=content_style_support requires a support_backend"
+        )
+    if support_backend == "ip_adapter" and not config.get("ip_adapter_model"):
+        raise ValueError("support_backend=ip_adapter requires ip_adapter_model")
+
     return {
         **config,
         "policy_id": slugify(config["policy_id"]),
         "source_domains": source_domains,
         "target_domains": target_domains,
+        "conditioning_mode": conditioning_mode,
+        "support_backend": support_backend,
+        "support_images_per_target": support_images_per_target,
         "strengths": strengths,
         "guidance_scale": float(config["guidance_scale"]),
         "num_inference_steps": int(config["num_inference_steps"]),
         "image_size": int(config["image_size"]),
         "reference_images_per_domain": int(config["reference_images_per_domain"]),
         "seed": int(config["seed"]),
+        "ip_adapter_scale": float(config.get("ip_adapter_scale", 0.0) or 0.0),
+        "ip_adapter_model": config.get("ip_adapter_model"),
+        "ip_adapter_subfolder": config.get("ip_adapter_subfolder", "sdxl_models"),
+        "ip_adapter_weight_name": config.get("ip_adapter_weight_name", "ip-adapter_sdxl.bin"),
+        "ip_adapter_image_encoder_folder": config.get("ip_adapter_image_encoder_folder", "sdxl_models/image_encoder"),
+        "ip_adapter_local_files_only": bool(config.get("ip_adapter_local_files_only", False)),
         "negative_prompt": config.get("negative_prompt") or NEGATIVE_PROMPT_DEFAULT,
     }
 
@@ -126,11 +171,24 @@ def build_policy_markdown(policy_spec: dict, reference_counts: dict[str, int]) -
         ["base_model", policy_spec["base_model"]],
         ["lora_dir", policy_spec["lora_dir"]],
         ["prompt_style", policy_spec["prompt_style"]],
+        ["conditioning_mode", policy_spec["conditioning_mode"]],
+        ["support_backend", policy_spec["support_backend"]],
+        ["support_images_per_target", policy_spec["support_images_per_target"]],
         ["target_domains", ", ".join(policy_spec["target_domains"])],
         ["strengths", ", ".join(str(v) for v in policy_spec["strengths"])],
         ["guidance_scale", policy_spec["guidance_scale"]],
         ["num_inference_steps", policy_spec["num_inference_steps"]],
     ]
+    if policy_spec["support_backend"] == "ip_adapter":
+        settings_rows.extend(
+            [
+                ["ip_adapter_model", policy_spec["ip_adapter_model"]],
+                ["ip_adapter_subfolder", policy_spec["ip_adapter_subfolder"]],
+                ["ip_adapter_weight_name", policy_spec["ip_adapter_weight_name"]],
+                ["ip_adapter_scale", policy_spec["ip_adapter_scale"]],
+                ["ip_adapter_local_files_only", policy_spec["ip_adapter_local_files_only"]],
+            ]
+        )
     reference_rows = [
         [domain, DOMAIN_LABELS[domain], reference_counts.get(domain, 0)] for domain in policy_spec["source_domains"]
     ]
@@ -169,6 +227,10 @@ def main() -> None:
             "lora_dir": args.lora_dir,
             "reference_images_per_domain": args.reference_images_per_domain,
             "prompt_style": args.prompt_style,
+            "conditioning_mode": args.conditioning_mode,
+            "support_backend": args.support_backend,
+            "support_images_per_target": args.support_images_per_target,
+            "ip_adapter_scale": args.ip_adapter_scale,
         },
     )
     config = validate_config(config)
@@ -206,12 +268,22 @@ def main() -> None:
         "source_domain_short": {domain: DOMAIN_SHORT[domain] for domain in config["source_domains"]},
         "target_domains": config["target_domains"],
         "prompt_style": config["prompt_style"],
+        "conditioning_mode": config["conditioning_mode"],
+        "support_backend": config["support_backend"],
+        "support_images_per_target": config["support_images_per_target"],
+        "roi_mask_blur_radius": int(config.get("roi_mask_blur_radius", 10)),
         "negative_prompt": config["negative_prompt"],
         "strengths": config["strengths"],
         "guidance_scale": config["guidance_scale"],
         "num_inference_steps": config["num_inference_steps"],
         "image_size": config["image_size"],
         "seed": config["seed"],
+        "ip_adapter_scale": config["ip_adapter_scale"],
+        "ip_adapter_model": config["ip_adapter_model"],
+        "ip_adapter_subfolder": config["ip_adapter_subfolder"],
+        "ip_adapter_weight_name": config["ip_adapter_weight_name"],
+        "ip_adapter_image_encoder_folder": config["ip_adapter_image_encoder_folder"],
+        "ip_adapter_local_files_only": config["ip_adapter_local_files_only"],
         "reference_pool_manifest": str(policy_dir / "reference_pool_manifest.json"),
         "reference_example_manifest": str(policy_dir / "reference_examples_manifest.json"),
         "reference_pool_count": len(reference_pool),
